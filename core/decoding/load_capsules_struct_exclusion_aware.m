@@ -8,6 +8,9 @@ function R = load_capsules_struct_exclusion_aware(pooledPath, monkeySuffix, vara
 % The returned struct R matches the usual fields, but nTrials is returned
 % as an [NChans x NStim] matrix because the effective per-stimulus trial
 % count becomes site-specific once session exclusions are applied.
+% Pass 'AbsPeakCorrection', C to correct each day split in memory before
+% pooling; the legacy pooled files and day-split caches stay unchanged.
+% Whole-site exclusions always apply and preserve the original row indices.
 
 p = inputParser;
 p.addRequired('pooledPath', @(x) ischar(x) || isstring(x));
@@ -21,6 +24,11 @@ p.addParameter('dayCol', 11, @(x)isnumeric(x) && isscalar(x) && x>=1);
 p.addParameter('chunkTrials', 200, @(x)isnumeric(x) && isscalar(x) && x>=1);
 p.addParameter('expectedMaxStim', 384, @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x>=1));
 p.addParameter('useCache', true, @(x)islogical(x) && isscalar(x));
+p.addParameter('AbsPeakCorrection', [], ...
+    @(x) isempty(x) || (isstruct(x) && isfield(x, 'factor') && ...
+    isfield(x, 'dayIds')));
+p.addParameter('ApplySessionExclusions', true, ...
+    @(x) islogical(x) && isscalar(x));
 p.parse(pooledPath, monkeySuffix, varargin{:});
 opt = p.Results;
 
@@ -39,8 +47,11 @@ assert(isfield(S, 'R') && isstruct(S.R), '%s must contain struct R.', pooledPath
 Rpooled = S.R;
 
 Texcl = site_session_exclusions(monkeySuffix);
-if isempty(Texcl)
-    R = Rpooled;
+if ~opt.ApplySessionExclusions
+    Texcl = Texcl([],:);
+end
+if isempty(Texcl) && isempty(opt.AbsPeakCorrection)
+    R = apply_analysis_exclusions(Rpooled, monkeySuffix);
     return;
 end
 
@@ -56,11 +67,50 @@ end
     'expectedMaxStim', opt.expectedMaxStim, ...
     'useCache', opt.useCache);
 
+if ~isempty(opt.AbsPeakCorrection)
+    correction = opt.AbsPeakCorrection;
+    assert(size(correction.factor, 1) == size(Rpooled.meanAct, 1), ...
+        'Absolute-peak correction site count differs from response summary.');
+    for iSess = 1:numel(Split)
+        dayColumn = find(correction.dayIds == Split(iSess).sessionId, 1);
+        assert(~isempty(dayColumn), ...
+            'Absolute-peak correction lacks session %g.', Split(iSess).sessionId);
+        scale = double(correction.factor(:, dayColumn));
+        assert(all(isfinite(scale)), 'Invalid absolute-peak correction factor.');
+        Split(iSess).meanAct = bsxfun(@times, ...
+            double(Split(iSess).meanAct), reshape(scale, [], 1, 1));
+        Split(iSess).meanSqAct = bsxfun(@times, ...
+            double(Split(iSess).meanSqAct), reshape(scale.^2, [], 1, 1));
+    end
+end
+
 R = local_combine_splits_with_exclusions(Rpooled, Split, Texcl, opt.sessions);
 R.sessionExclusions = Texcl;
 R.sessionIdsUsed = opt.sessions(:);
 R.sourcePooledPath = pooledPath;
 R.sourceDaySplitCache = daySplitCachePath;
+if ~isempty(opt.AbsPeakCorrection)
+    R.absPeakCorrection = 'Applied per site and recording day to day-split means and second moments.';
+end
+R = apply_analysis_exclusions(R, monkeySuffix);
+end
+
+function R = apply_analysis_exclusions(R, monkeySuffix)
+sites = analysis_excluded_sites(monkeySuffix);
+if isempty(sites)
+    return;
+end
+nCh = size(R.meanAct,1);
+nStim = size(R.meanAct,2);
+assert(all(sites <= nCh), 'Expected a full global-channel response summary.');
+if isvector(R.nTrials)
+    assert(numel(R.nTrials) == nStim, 'Unexpected trial-count dimensions.');
+    R.nTrials = repmat(reshape(R.nTrials,1,[]), nCh, 1);
+end
+R.meanAct(sites,:,:) = NaN;
+R.meanSqAct(sites,:,:) = NaN;
+R.nTrials(sites,:) = 0;
+R.analysisExcludedSites = sites;
 end
 
 function [kindName, cachePath] = local_cache_info(cfg, pooledPath, monkeySuffix)
