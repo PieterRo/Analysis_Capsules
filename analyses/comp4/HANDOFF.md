@@ -110,6 +110,10 @@ Comp4/metadata/comp4_stimulus_conditions.csv
 Comp4/metadata/comp4_stimulus_conditions.mat
 Comp4/metadata/comp4_cue_geometry.csv
 Comp4/metadata/comp4_cue_geometry.mat
+Comp4/metadata/comp4_rf_metadata_N.mat
+Comp4/metadata/comp4_rf_metadata_summary_N.csv
+Comp4/metadata/comp4_responses_3window_raw_N.mat
+Comp4/metadata/comp4_visual_responsiveness_color_windows.mat
 ```
 
 ## Analysis scripts
@@ -154,6 +158,72 @@ outside the crocodile is 100%.
 
 Aligns all 24 unique crocodile-cue-2 configurations. Maximum monkey occupancy
 outside the crocodile is 75.0%.
+
+`Build_Comp4_RF_Metadata.m`
+
+Registers every Nilson RF center in both canonical object frames. It stores
+independent monkey and crocodile membership, overlap/background, the visible
+object and color, and raw plus cue-centered normalized coordinates for both
+objects. Geometry is required to be identical across each quartet, whereas
+visibility and color are allowed to change with condition.
+The per-stimulus RF tables also contain `distanceToMonkeyPx`,
+`distanceToCrocodilePx`, and `distanceToNearestObjectPx`, plus matching `*Deg`
+columns. These final-display distances are zero inside the corresponding
+filled object, positive outside, and `NaN` for invalid RF centers. Degree
+values use Nilson's fixed `pixperdeg` calibration without a subsequent
+object-scale correction. The current 3 May bitmaps are not used.
+
+`Build_Comp4_Response_Cache.m`
+
+Builds unselected correct-trial averages and second moments from raw `ALLMUA`
+for `[-200 0]`, `[40 240]`, and `[300 500]` ms. The final sampled late time is
+499 ms because that is the last available sample.
+
+`Analyze_Comp4_Visual_Responsiveness.m`
+
+Expresses early and late activity relative to each site's pooled spontaneous
+mean and SD. It keeps all-stimulus, object-only color-collapsed, and
+visible-color-separated metrics. A maximum color-separated response above 0.7
+is the adopted Comp4 visual-responsiveness criterion, matching the capsule
+analysis.
+
+`Plot_Comp4_Visual_Responsiveness_Histograms.m`
+
+Plots the maximum color-separated response in V1, V4, and IT with common bins
+and marks the fixed 0.7 inclusion threshold.
+
+`Plot_Comp4_V1_RF_Canonical_Coverage.m`
+
+Maps responsive V1 RF centers into the canonical monkey and crocodile frames.
+The default analysis requires at least two correct trials for all four stimuli
+in a quartet, uses each eligible quartet geometry once, and includes overlap
+RF observations in both animal panels.
+
+`Plot_Comp4_V4_RF_Canonical_Coverage.m`
+
+Runs the same canonical animal-plus-background coverage analysis for visually
+responsive V4 sites.
+
+`Plot_Comp4_IT_RF_Canonical_Coverage.m`
+
+Runs the same analysis for the current SNR-selected IT sites. Treat this as a
+preliminary figure and regenerate it with the expanded functional IT mask
+after the Comp4 tuning analyses.
+
+`Analyze_Comp4_Attention_Index_Histograms.m`
+
+Computes 300-500 ms attention-index histograms for V1, V4, and IT using only
+monkey-only or crocodile-only RF observations. T and D are color-balanced
+within each eligible quartet. The significance overlay uses paired
+quartet-level T-D differences and requires at least five quartets per site.
+
+`Plot_Comp4_Attention_Timecourses.m`
+
+Plots spontaneous-normalized T and D time courses for sites significant in
+the late attention-index analysis. Stimuli are averaged equally within T and
+D, quartets equally within site, and sites equally within area. Treat the late
+separation as descriptive because site selection used the same 300-500 ms
+effect.
 
 All four occupancy figures use the same fixed 0-100% color scale. Occupancy
 inside the canonical aligned object is masked.
@@ -207,5 +277,16 @@ object coordinates. Before implementing that analysis, explicitly decide:
 - Whether responses are summarized per unique quartet before pooling.
 - Whether RF position is represented relative to the attended object's cue,
   object boundary, or occupancy map.
+
+## Deferred IT inclusion expansion
+
+Start the Comp4 analyses with the fixed visual-responsiveness criterion of a
+maximum color-separated response above 0.7. After the Comp4 tuning analyses
+have been defined and validated, revisit IT inclusion and create a separate
+expanded functional mask. As in the capsule analysis, this mask may rescue IT
+sites with weak visual-response SNR but significant task-related tuning. Check
+the front/attended-object effect, color effect, their interaction, and any
+additional pre-specified spatial or transformation tuning measures developed
+for Comp4. Preserve both the SNR-only and expanded masks in all saved results.
 
 Do not change these scientific definitions implicitly in plotting code.

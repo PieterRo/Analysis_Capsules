@@ -1,0 +1,169 @@
+function OUT = Build_CompHalf_Growth_Cone_Predictors(varargin)
+% Compute cue-to-RF growth-cone costs for both CompHalf animal pairs.
+
+scriptDir = fileparts(mfilename('fullpath'));
+repoRoot = fileparts(fileparts(scriptDir));
+addpath(repoRoot);
+addpath(fullfile(repoRoot,'core','comp4'));
+cfg = config();
+p = inputParser;
+addParameter(p,'OutputRoot',fullfile(cfg.resultsRoot,'CompHalf'));
+addParameter(p,'MinimumInscribedDiameterDeg',1);
+parse(p,varargin{:});
+opt = p.Results;
+metadataDir = fullfile(char(opt.OutputRoot),'metadata');
+rfFile = fullfile(metadataDir,'comp_half_rf_visible_object_N.mat');
+calibrationFile = fullfile(cfg.extrasRoot,'monkeyN','RFs', ...
+    'BarMap_Nilson.mat');
+sessionFile = fullfile(cfg.extrasRoot,'monkeyN','_logs', ...
+    'ObjAtt_Shapes_comp_half_monkeyN_20230317_B1.mat');
+geometryFiles = {fullfile(cfg.extrasRoot,'monkeyN','_logs', ...
+    'temp_figs.mat'),fullfile(cfg.extrasRoot,'monkeyN','_logs', ...
+    'temp_figs_half.mat')};
+assert(isfile(rfFile) && isfile(calibrationFile) && ...
+    isfile(sessionFile) && all(cellfun(@isfile,geometryFiles)), ...
+    'A required CompHalf predictor input is missing.');
+A = load(rfFile,'VIS'); RF = A.VIS;
+A = load(calibrationFile,'pixperdeg');
+pixelsPerDegree = double(A.pixperdeg);
+S = load(sessionFile,'ALLMAT','ALLCOORDS');
+G = load(geometryFiles{1},'temp_figures');
+H = load(geometryFiles{2},'temp_figures');
+objects = {{G.temp_figures.class1_complexity4, ...
+    G.temp_figures.class2_complexity4}, ...
+    {H.temp_figures.class1_complexity1, ...
+    H.temp_figures.class2_complexity1}};
+assert(isfinite(pixelsPerDegree) && pixelsPerDegree>0 && ...
+    isequal(size(RF.visibleClass),[1024 596]) && ...
+    isequal(size(S.ALLMAT),[596 9]) && ...
+    isequal(size(RF.quartetType),[149 1]), ...
+    'RF, display calibration, or condition dimensions are invalid.');
+
+growthCone = nan(1024,149);
+pixelPathDeg = nan(1024,149);
+euclideanDeg = nan(1024,149);
+objectCode = zeros(1024,149,'uint8');
+activeCue = zeros(1024,149,'uint8');
+scaleByObject = nan(149,4);
+cueByObject = nan(149,4);
+pairPredictor = cell(2,1);
+for type = 1:2
+    pair = objects{type};
+    quartets = find(RF.quartetType==type);
+    nPairQuartets = numel(quartets);
+    % The shared path-cost helper names class 2 "monkey" and class 1
+    % "crocodile"; here those fields are aliases for either animal pair.
+    geometry = struct('monkey',pair{2}, ...
+        'crocodile',pair{1});
+    empty = struct('T',table(),'monkeyTransform',[], ...
+        'crocodileTransform',[],'monkeyCueIndex',[], ...
+        'crocodileCueIndex',[]);
+    geometryByQuartet = repmat(empty,4*nPairQuartets,1);
+    for localQ = 1:nPairQuartets
+        q = quartets(localQ);
+        stimuli = 4*(q-1)+(1:4);
+        rows = double(S.ALLMAT(stimuli,:));
+        assert(isequal(rows(:,[4 8]),[1 1;1 2;2 1;2 2]) && ...
+            all(all(rows(:,[2 3 5 6 7 9])== ...
+            rows(1,[2 3 5 6 7 9]))) && ...
+            1+rows(1,9)==type, ...
+            'Quartet %d is not the expected foreground/background pair.',q);
+        coordinates = S.ALLCOORDS.(sprintf('stim_%d',stimuli(1)));
+        [transforms,info] = recover_comp4_object_transforms( ...
+            pair,rows(1,:),coordinates);
+        displayXY = [RF.xRF RF.yRF];
+        canonical = cell(2,1);
+        for c = 1:2
+            transform = transforms{c};
+            canonical{c} = ((displayXY-transform.targetOrigin)/ ...
+                transform.scale)/transform.rotation+ ...
+                transform.sourceOrigin;
+        end
+        firstClass = 2*type-1;
+        secondClass = 2*type;
+        visible = RF.visibleClass(:,stimuli);
+        onFirst = any(visible==firstClass,2);
+        onSecond = any(visible==secondClass,2);
+        assert(all(onFirst | onSecond | all(visible==0,2) | ...
+            all(visible==5,2)), ...
+            'Unexpected visible-object classes in quartet %d.',q);
+        T = table(onSecond,onFirst,canonical{2}(:,1), ...
+            canonical{2}(:,2),canonical{1}(:,1), ...
+            canonical{1}(:,2), ...
+            'VariableNames',{'onMonkey','onCrocodile', ...
+            'monkeyCanonicalX','monkeyCanonicalY', ...
+            'crocodileCanonicalX','crocodileCanonicalY'});
+        cueIndex = ones(1,2);
+        cueIndex(rows(1,5)) = rows(1,7);
+        assert(isequal(cueIndex,info.cueIndex), ...
+            'Cue indices disagree in quartet %d.',q);
+        geometryByQuartet(4*(localQ-1)+1) = struct('T',T, ...
+            'monkeyTransform',transforms{2}, ...
+            'crocodileTransform',transforms{1}, ...
+            'monkeyCueIndex',cueIndex(2), ...
+            'crocodileCueIndex',cueIndex(1));
+    end
+    P = compute_comp4_growth_cone_predictors( ...
+        geometryByQuartet,geometry,pixelsPerDegree, ...
+        'MinimumInscribedDiameterDeg', ...
+        opt.MinimumInscribedDiameterDeg,'Verbose',true);
+    pairPredictor{type} = P;
+    growthCone(:,quartets) = P.growthCone;
+    pixelPathDeg(:,quartets) = P.pixelPathDeg;
+    euclideanDeg(:,quartets) = P.euclideanDeg;
+    activeCue(:,quartets) = P.activeCue;
+    code = P.objectCode;
+    globalCode = zeros(size(code),'uint8');
+    globalCode(code==1) = uint8(2*type);
+    globalCode(code==2) = uint8(2*type-1);
+    objectCode(:,quartets) = globalCode;
+    scaleByObject(quartets,2*type-1) = P.scaleByObject(:,2);
+    scaleByObject(quartets,2*type) = P.scaleByObject(:,1);
+    cueByObject(quartets,2*type-1) = P.cueByObject(:,2);
+    cueByObject(quartets,2*type) = P.cueByObject(:,1);
+end
+
+singleObject = false(1024,149);
+for q = 1:149
+    stimuli = 4*(q-1)+(1:4);
+    visible = RF.visibleClass(:,stimuli);
+    type = RF.quartetType(q);
+    singleObject(:,q) = RF.inBounds & ...
+        all(visible==visible(:,1),2) & ...
+        visible(:,1)>=2*type-1 & visible(:,1)<=2*type;
+end
+assert(isequal(isfinite(growthCone),singleObject) && ...
+    all(objectCode(singleObject)>=1 & ...
+    objectCode(singleObject)<=4) && ...
+    all(activeCue(singleObject)>=1 & ...
+    activeCue(singleObject)<=2), ...
+    'Growth predictor does not match single-object RF eligibility.');
+OUT = struct();
+OUT.description = ['CompHalf cue-to-RF growth-cone cost from the ' ...
+    'active cue to single-animal RF centers, using the Comp4 ' ...
+    'path-cost implementation and actual per-quartet scale.'];
+OUT.growthCone = growthCone;
+OUT.pixelPathDeg = pixelPathDeg;
+OUT.euclideanDeg = euclideanDeg;
+OUT.objectCode = objectCode;
+OUT.objectCodeLabels = ["none";"crocodile";"monkey"; ...
+    "cronkey";"moncodile"];
+OUT.activeCue = activeCue;
+OUT.scaleByObject = scaleByObject;
+OUT.cueByObject = cueByObject;
+OUT.pairPredictor = pairPredictor;
+OUT.pixelsPerDegree = pixelsPerDegree;
+OUT.nSites = 1024;
+OUT.nQuartets = 149;
+OUT.minimumInscribedDiameterDeg = ...
+    opt.MinimumInscribedDiameterDeg;
+OUT.sourceRFFile = rfFile;
+OUT.sourceCalibrationFile = calibrationFile;
+OUT.sourceSessionFile = sessionFile;
+OUT.sourceGeometryFiles = geometryFiles;
+OUT.resultFile = fullfile(metadataDir, ...
+    'comp_half_growth_cone_predictors_N.mat');
+save(OUT.resultFile,'OUT','-v7.3');
+fprintf('Finite single-object site-quartets: %d\n', ...
+    nnz(singleObject));
+end
