@@ -3,9 +3,9 @@ function ColorTune = compute_color_tuning_balanced_sites(DATA, Tall, siteRows, k
 % Compute balanced yellow-vs-purple tuning metrics for an arbitrary site set.
 %
 % DATA must contain:
-%   DATA.meanAct   [nSites x 384 x >=3]
-%   DATA.meanSqAct [nSites x 384 x >=3]
-%   DATA.nTrials   [384 x 1] or [nSites x 384]
+%   DATA.meanAct   [nSites x nStim x >=3]
+%   DATA.meanSqAct [nSites x nStim x >=3]
+%   DATA.nTrials   [nStim x 1] or [nSites x nStim]
 %
 % Tall(stim).T must contain center_color and enough rows for siteRows.
 %
@@ -24,6 +24,10 @@ p.addParameter('WIN_EARLY', 2, @(x) isnumeric(x) && isscalar(x) && x >= 1);
 p.addParameter('WIN_LATE', 3, @(x) isnumeric(x) && isscalar(x) && x >= 1);
 p.addParameter('useBesselCorrection', true, @(x) islogical(x) && isscalar(x));
 p.addParameter('varFloorFrac', 1e-3, @(x) isnumeric(x) && isscalar(x) && x > 0);
+p.addParameter('ExcludeOverlap', false, @(x) islogical(x) && isscalar(x));
+p.addParameter('RequireComplementaryPair', false, @(x) islogical(x) && isscalar(x));
+p.addParameter('MinTrialsPerStimulus', 1, ...
+    @(x) isnumeric(x) && isscalar(x) && x >= 1 && x == floor(x));
 p.addParameter('Verbose', true, @(x) islogical(x) && isscalar(x));
 p.parse(varargin{:});
 opt = p.Results;
@@ -34,7 +38,8 @@ assert(isfield(DATA, 'meanAct') && isfield(DATA, 'meanSqAct') && isfield(DATA, '
 [nSitesTotal, nStim, nWin] = size(DATA.meanAct);
 assert(all(size(DATA.meanSqAct) == size(DATA.meanAct)), ...
     'DATA.meanSqAct must match DATA.meanAct.');
-assert(nStim == 384, 'Expected 384 stimuli, got %d.', nStim);
+assert(ismember(nStim, [216 384]), ...
+    'Expected 216 or 384 stimuli, got %d.', nStim);
 assert(nWin >= max([opt.WIN_EARLY, opt.WIN_LATE]), ...
     'DATA does not contain the requested time windows.');
 assert(numel(Tall) == nStim, 'Tall has %d entries but DATA has %d stimuli.', numel(Tall), nStim);
@@ -84,14 +89,20 @@ COL_G = "gray";
 
 nSel = numel(siteRows);
 CC = strings(nSel, nStim);
+isOverlap = false(nSel, nStim);
 for stim = 1:nStim
     Ttbl = TallSorted(stim).T;
     labs = string(Ttbl{siteRows, colIdx});
     CC(:, stim) = strtrim(labs);
+    if opt.ExcludeOverlap
+        assert(ismember('overlap', Ttbl.Properties.VariableNames), ...
+            'Tall(stim).T lacks overlap labels.');
+        isOverlap(:, stim) = logical(Ttbl.overlap(siteRows));
+    end
 end
 
-pairsA = zeros(192,1);
-pairsB = zeros(192,1);
+pairsA = zeros(nStim / 2, 1);
+pairsB = zeros(nStim / 2, 1);
 ip = 0;
 for stimA = 1:nStim
     pos = mod(stimA - 1, 8) + 1;
@@ -101,7 +112,7 @@ for stimA = 1:nStim
         pairsB(ip) = stimA + 4;
     end
 end
-assert(ip == 192, 'Expected 192 complementary pairs.');
+assert(ip == nStim / 2, 'Expected %d complementary pairs.', nStim / 2);
 
 ColorTune = struct();
 ColorTune.siteRows = siteRows;
@@ -158,7 +169,7 @@ for iSite = keepRows(:).'
         end
 
         nEff = min(na, nb);
-        if ~(isfinite(nEff) && nEff > 0)
+        if ~(isfinite(nEff) && nEff >= opt.MinTrialsPerStimulus)
             continue;
         end
 
@@ -169,6 +180,15 @@ for iSite = keepRows(:).'
             continue;
         end
         if (ca == "" || ismissing(ca) || cb == "" || ismissing(cb))
+            continue;
+        end
+        if opt.ExcludeOverlap && ...
+                (isOverlap(localIdx, a) || isOverlap(localIdx, b))
+            continue;
+        end
+        if opt.RequireComplementaryPair && ...
+                ~((ca == COL_Y && cb == COL_P) || ...
+                  (ca == COL_P && cb == COL_Y))
             continue;
         end
 

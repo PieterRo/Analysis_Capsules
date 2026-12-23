@@ -26,6 +26,9 @@ function [meanAct, meanSqAct, nTrialsPerStim, stimList] = avg_byStim(m1, m2, tim
 %   'windowsIn'   : 'ms' (default) or 'idx'
 %   'verbose'     : true/false (default true)
 %   'expectedMaxStim' : expected maximum stimulus ID (default 384). If empty, uses max found.
+%   'secondMomentMode': 'time-samples' (legacy default) or 'trial-means'.
+%     Trial-based d-prime/tests require 'trial-means': E[(mean_t X)^2].
+%     Keep caches for the two definitions separate; they are not interchangeable.
 %
 % Outputs:
 %   meanAct       : [NChans x NStim x Nwin]
@@ -49,6 +52,8 @@ p.addParameter('chunkTrials', 200,  @(x)isnumeric(x) && isscalar(x) && x>=1);
 p.addParameter('windowsIn',  'ms',  @(s)ischar(s) || isstring(s));
 p.addParameter('verbose',     true, @(x)islogical(x) && isscalar(x));
 p.addParameter('expectedMaxStim', 384, @(x) isempty(x) || (isnumeric(x) && isscalar(x) && x>=1));
+p.addParameter('secondMomentMode', 'time-samples', ...
+    @(s) any(strcmpi(char(s), {'time-samples','trial-means'})));
 
 p.parse(m1, m2, timeWindows, varargin{:});
 opt = p.Results;
@@ -196,7 +201,11 @@ for k = 1:numel(tStarts)
 
         % Per-trial window moments (mean over time, per trial)
         Xw  = mean(X(:,:,ii), 3, 'omitnan');      % [NChans x nGood]
-        Xw2 = mean(X(:,:,ii).^2, 3, 'omitnan');   % [NChans x nGood]
+        if strcmpi(opt.secondMomentMode, 'trial-means')
+            Xw2 = Xw.^2;
+        else
+            Xw2 = mean(X(:,:,ii).^2, 3, 'omitnan');
+        end
 
         for us = 1:numel(uStim)
             s = uStim(us);  % s is stimID (1..NStim)
